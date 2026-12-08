@@ -1,0 +1,12 @@
+docs/
+seed/
+STATUS.md
+knowledge/local/
+knowledge/sources/
+spike/dl/
+spike/logs/
+spike/train/
+spike/trainvenv/
+spike/venv/
+**/__pycache__/
+*.py[cod]
