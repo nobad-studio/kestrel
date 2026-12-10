@@ -5,6 +5,7 @@ import sqlite3
 import sys
 from collections.abc import Callable
 from pathlib import Path
+from time import monotonic
 
 from .blocks import BlockCatalog, BlockExecutionError, SystemInfo
 from .knowledge import KnowledgeIndex, safe_terminal_text
@@ -33,6 +34,35 @@ _READ_ONLY_REQUESTS = {
     "show kestrel status": "status",
     "what can kestrel do": "status",
 }
+
+
+_INTERACTIVE_ACTIVITIES = {
+    "status": "Read capability and safety status",
+    "processes": "Read the Windows process list",
+    "system": "Read Windows system information",
+    "tasks": "Read the task journal",
+    "runs": "Read the tool-run journal",
+    "knowledge": "Search local knowledge",
+}
+
+
+def _run_interactive_operation(terminal: TerminalUI, activity: str, argv: list[str]) -> int:
+    if not (sys.stdin.isatty() and terminal.stream.isatty()):
+        return main(argv)
+
+    terminal.activity("RUNNING", _INTERACTIVE_ACTIVITIES[activity])
+    started = monotonic()
+    try:
+        result = main(argv)
+    except KeyboardInterrupt:
+        terminal.activity("STOPPED", "Interrupted; no pending plan was applied.")
+        return 130
+    elapsed_ms = (monotonic() - started) * 1000
+    if result:
+        terminal.activity("ERROR", f"Exit {result} after {elapsed_ms:.0f} ms")
+    else:
+        terminal.activity("READY", f"Completed in {elapsed_ms:.0f} ms")
+    return result
 
 
 def default_database_path() -> Path:
@@ -186,20 +216,11 @@ def run_interactive(
         if command in {"/help", "help", "?"}:
             terminal.write(terminal.help_text())
             continue
-        if command in {"/status", "status"}:
-            main(["status"])
-            continue
-        if command in {"/processes", "processes"}:
-            main(["processes"])
-            continue
-        if command in {"/system", "system"}:
-            main(["system"])
-            continue
-        if command in {"/tasks", "tasks"}:
-            main(["tasks"])
-            continue
-        if command in {"/runs", "runs"}:
-            main(["runs"])
+        operation = command.removeprefix("/")
+        if operation != "knowledge" and operation in _INTERACTIVE_ACTIVITIES:
+            result = _run_interactive_operation(terminal, operation, [operation])
+            if result == 130:
+                return result
             continue
         if command == "/knowledge":
             terminal.write("Usage: /knowledge <search terms>")
@@ -207,11 +228,22 @@ def run_interactive(
         if command.startswith("/knowledge "):
             query = raw_command[len("/knowledge ") :].strip()
             if query:
-                main(["knowledge", "search", "--query", query])
+                result = _run_interactive_operation(
+                    terminal, "knowledge", ["knowledge", "search", "--query", query]
+                )
+                if result == 130:
+                    return result
             else:
                 terminal.write("Usage: /knowledge <search terms>")
             continue
-        main(["request", "--text", raw_command])
+        request_args = ["request", "--text", raw_command]
+        operation = resolve_read_only_request(raw_command)
+        if operation is None:
+            main(request_args)
+        else:
+            result = _run_interactive_operation(terminal, operation, request_args)
+            if result == 130:
+                return result
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -228,7 +260,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "knowledge":
         try:
-            index = KnowledgeIndex(args.db)
+            index = KnowledgeIndex(args.db, initialize=args.knowledge_action == "index")
             if args.knowledge_action == "index":
                 report = index.index_roots(args.root)
                 terminal.write(terminal.heading("KNOWLEDGE INDEX"))
