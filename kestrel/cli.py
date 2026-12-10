@@ -228,7 +228,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "knowledge":
         try:
-            index = KnowledgeIndex(args.db)
+            index = KnowledgeIndex(args.db, initialize=args.knowledge_action == "index")
             if args.knowledge_action == "index":
                 report = index.index_roots(args.root)
                 terminal.write(terminal.heading("KNOWLEDGE INDEX"))

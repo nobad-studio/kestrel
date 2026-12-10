@@ -26,6 +26,7 @@ _MAX_FILE_BYTES = 64 * 1024 * 1024
 _CHUNK_CHARS = 8000
 _CHUNK_OVERLAP = 400
 _COMMIT_BATCH_SIZE = 5000
+_SEARCH_CANDIDATES_PER_HIT = 12
 
 
 @dataclass(frozen=True)
@@ -50,8 +51,10 @@ class KnowledgeHit:
 class KnowledgeIndex:
     """Local-only FTS index. Indexed content is stored as data and never executed."""
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, initialize: bool = True) -> None:
         self.path = path
+        if not initialize:
+            return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(self.path)) as connection:
             connection.executescript(
@@ -213,32 +216,47 @@ class KnowledgeIndex:
         if not query.strip() or len(query) > 300:
             raise ValueError("search query must be non-empty and at most 300 characters")
 
-        terms = re.findall(r"\w+", query, flags=re.UNICODE)[:12]
+        terms = list(dict.fromkeys(re.findall(r"\w+", query.lower(), flags=re.UNICODE)))[:12]
         if not terms:
             raise ValueError("search query must contain at least one word")
-        match_query = " OR ".join(f'"{term}"' for term in terms)
+        quoted = [f'"{term}"' for term in terms]
+        # Prefer passages with every term, then fill with partial matches for sparse references.
+        all_terms = " AND ".join(quoted)
+        match_queries = [all_terms]
+        if len(quoted) > 1:
+            any_term = " OR ".join(quoted)
+            match_queries.append(f"({any_term}) NOT ({all_terms})")
 
-        with closing(sqlite3.connect(self.path)) as connection:
-            rows = connection.execute(
-                """
-                SELECT source_root, relative_path, chunk_number,
-                       snippet(knowledge_fts, 3, '[', ']', '...', 12) AS excerpt
-                FROM knowledge_fts
-                WHERE knowledge_fts MATCH ?
-                ORDER BY bm25(knowledge_fts)
-                LIMIT ?
-                """,
-                (match_query, limit),
-            ).fetchall()
-        return tuple(
-            KnowledgeHit(
-                source_root=row[0],
-                relative_path=row[1],
-                chunk_number=row[2],
-                excerpt=row[3],
-            )
-            for row in rows
-        )
+        if not self.path.is_file():
+            raise FileNotFoundError("No knowledge index found. Run 'kestrel knowledge index' first.")
+        uri = self.path.resolve().as_uri() + "?mode=ro"
+        hits: list[KnowledgeHit] = []
+        seen_files: set[tuple[str, str]] = set()
+        with closing(sqlite3.connect(uri, uri=True)) as connection:
+            for match_query in match_queries:
+                # Inspect a bounded number of candidates instead of pulling every matching passage.
+                rows = connection.execute(
+                    """
+                    SELECT source_root, relative_path, chunk_number,
+                           snippet(knowledge_fts, 3, '[', ']', '...', 12) AS excerpt
+                    FROM knowledge_fts
+                    WHERE knowledge_fts MATCH ?
+                    ORDER BY rank
+                    LIMIT ?
+                    """,
+                    (match_query, limit * _SEARCH_CANDIDATES_PER_HIT),
+                )
+                try:
+                    for root, path, chunk, excerpt in rows:
+                        if (root, path) in seen_files:
+                            continue
+                        seen_files.add((root, path))
+                        hits.append(KnowledgeHit(root, path, chunk, excerpt))
+                        if len(hits) == limit:
+                            return tuple(hits)
+                finally:
+                    rows.close()
+        return tuple(hits)
 
     @staticmethod
     def _delete_file(connection: sqlite3.Connection, source_root: str, relative_path: str) -> None:

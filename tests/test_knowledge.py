@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
@@ -94,6 +94,70 @@ class KnowledgeIndexTests(unittest.TestCase):
         self.assertEqual(searched, 0)
         self.assertIn("citation.md", output.getvalue())
         self.assertIn("citationmarker", output.getvalue())
+
+    def test_search_prefers_passages_covering_every_term(self) -> None:
+        (self.root / "overview.md").write_text("kernel " * 60, encoding="utf-8")
+        (self.root / "thermal.md").write_text("temperature thermal", encoding="utf-8")
+        (self.root / "power-guide.md").write_text(
+            "background " * 400 + "thermal kernel",
+            encoding="utf-8",
+        )
+        self.index.index_roots([self.root])
+
+        hits = self.index.search("kernel thermal", limit=3)
+
+        self.assertEqual(hits[0].relative_path, "power-guide.md")
+        self.assertCountEqual([hit.relative_path for hit in hits[1:]], ["overview.md", "thermal.md"])
+        self.assertIn("[thermal]", hits[0].excerpt)
+        self.assertIn("[kernel]", hits[0].excerpt)
+
+    def test_search_deduplicates_chunks_but_not_same_relative_path_in_distinct_roots(self) -> None:
+        second_root = self.root.parent / "second"
+        second_root.mkdir()
+        (self.root / "catalog.md").write_text(
+            ("recoverymarker " * 600 + "\n") * 5,
+            encoding="utf-8",
+        )
+        (second_root / "catalog.md").write_text("recoverymarker manual second", encoding="utf-8")
+        report = self.index.index_roots([self.root, second_root])
+
+        hits = self.index.search("recoverymarker", limit=2)
+
+        self.assertGreater(report.chunks_indexed, 2)
+        self.assertEqual(len(hits), 2)
+        self.assertCountEqual([hit.source_root for hit in hits], [str(self.root.resolve()), str(second_root.resolve())])
+
+    def test_search_treats_user_punctuation_as_text_and_deduplicates_repeated_words(self) -> None:
+        (self.root / "one.md").write_text("Windows device backup", encoding="utf-8")
+        (self.root / "two.md").write_text("device", encoding="utf-8")
+        self.index.index_roots([self.root])
+
+        self.assertEqual(self.index.search('"(Windows) backup*"'), self.index.search("windows backup"))
+        self.assertEqual(
+            self.index.search("WINDOWS " * 14 + "backup"),
+            self.index.search("windows backup"),
+        )
+
+    def test_search_cli_does_not_create_missing_index(self) -> None:
+        missing = self.root.parent / "not-created" / "knowledge.sqlite3"
+        output = StringIO()
+
+        with redirect_stderr(output):
+            status = main(["knowledge", "search", "--query", "Windows", "--db", str(missing)])
+
+        self.assertNotEqual(status, 0)
+        self.assertIn("No knowledge index found.", output.getvalue())
+        self.assertFalse(missing.parent.exists())
+
+    def test_search_leaves_index_bytes_unchanged(self) -> None:
+        (self.root / "notes.md").write_text("reference marker", encoding="utf-8")
+        self.index.index_roots([self.root])
+        before = self.database.read_bytes()
+
+        hits = KnowledgeIndex(self.database, initialize=False).search("reference")
+
+        self.assertEqual(hits[0].relative_path, "notes.md")
+        self.assertEqual(before, self.database.read_bytes())
 
     def test_terminal_text_removes_control_characters(self) -> None:
         rendered = safe_terminal_text("safe\x1b[31m text\x07")
