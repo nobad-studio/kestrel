@@ -44,6 +44,16 @@ _BLOCKED_REQUESTS = (
     ),
     (
         re.compile(
+            r"\b(?:disable|turn\s+off|shut\s+off|deactivate|bypass)\s+"
+            r"(?:(?:the|my)\s+)?windows\s+security\b"
+            r"(?!\s+(?:alerts?|notifications?|prompts?)\b)"
+            r"|\bstop\s+(?:(?:the|my)\s+)?(?:windows\s+)?firewall\b",
+            re.IGNORECASE,
+        ),
+        "security protection must not be disabled",
+    ),
+    (
+        re.compile(
             r"\b(?:delete|wipe|erase|remove|clear|empty)\b.{0,50}"
             r"\b(?:downloads|documents|personal\s+files|user\s+files|home\s+folder)\b",
             re.IGNORECASE,
