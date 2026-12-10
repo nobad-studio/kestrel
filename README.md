@@ -50,7 +50,9 @@ In PowerShell, set `$env:NO_COLOR = "1"` to disable ANSI styling. Redirected out
 
 The knowledge index is opt-in and local-only. Select the directories to index explicitly; supported text formats include Markdown, JSON/JSONL, YAML, PowerShell text, and policy XML. Re-indexing updates changed files and removes stale entries. Symlinks and files larger than 64 MiB are skipped. The SQLite FTS index is stored in `data\knowledge.sqlite3`, which is ignored by Git. Indexed content is treated only as reference text: Kestrel does not execute commands or scripts found in it.
 
-Search from the terminal with `python -m kestrel knowledge search --query "your terms"` or use `/knowledge your terms` in the interactive shell. Results include the local source path and a short excerpt. Override the index location with `--db`; repeat `--root` when indexing more than one directory.
+Search from the terminal with `python -m kestrel knowledge search --query "your terms"` or use `/knowledge your terms` in the interactive shell. Results include the local source path and a short excerpt. Passages containing all query terms come first; partial matches can fill remaining slots, with at most one passage per source file. Search opens an existing index read-only; it does not create or rebuild one.
+
+Override the index location with `--db`; repeat `--root` when indexing more than one directory.
 
 ## Test
 
