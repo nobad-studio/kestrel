@@ -3,16 +3,17 @@ from __future__ import annotations
 import os
 import shutil
 import sys
+import textwrap
 from typing import TextIO
 
 
 _COLORS = {
     "green": "\x1b[38;2;57;255;122m",
     "green_dim": "\x1b[38;2;43;191;92m",
-    "amber": "\x1b[38;2;255;210;74m",
-    "cyan": "\x1b[38;2;92;246;255m",
-    "sage": "\x1b[38;2;95;141;104m",
-    "heading": "\x1b[38;2;234;255;241m",
+    "amber": "\x1b[38;2;255;194;111m",
+    "cyan": "\x1b[38;2;110;231;219m",
+    "sage": "\x1b[38;2;151;165;169m",
+    "heading": "\x1b[38;2;234;242;243m",
     "error": "\x1b[38;2;255;105;105m",
 }
 _RESET = "\x1b[0m"
@@ -22,19 +23,16 @@ class TerminalUI:
     def __init__(self, stream: TextIO | None = None, color: bool | None = None) -> None:
         self.stream = stream if stream is not None else sys.stdout
         self.color_enabled = self.supports_color(self.stream) if color is None else color
-        self.width = min(72, max(40, shutil.get_terminal_size((80, 24)).columns - 2))
-        encoding = getattr(self.stream, "encoding", None)
-        normalized_encoding = (encoding or "utf-8").lower().replace("-", "").replace("_", "")
-        self.unicode_enabled = normalized_encoding in {
-            "utf8",
-            "utf8sig",
-            "65001",
-            "cp65001",
-            "cp437",
-            "ibm437",
-            "cp850",
-            "ibm850",
-        }
+        self.width = max(1, min(76, shutil.get_terminal_size((80, 24)).columns - 1))
+        self.unicode_enabled = self.stream.isatty() and self._supports_glyphs(self.stream)
+
+    @staticmethod
+    def _supports_glyphs(stream: TextIO) -> bool:
+        try:
+            "╭╮╰╯│─›".encode(getattr(stream, "encoding", None) or "ascii")
+        except (LookupError, UnicodeEncodeError):
+            return False
+        return True
 
     @staticmethod
     def supports_color(stream: TextIO) -> bool:
@@ -60,35 +58,47 @@ class TerminalUI:
 
     def write(self, text: str = "", end: str = "\n") -> None:
         self.stream.write(text + end)
+        if not end:
+            self.stream.flush()
 
     def banner(self) -> str:
-        width = self.width - 4
-        horizontal = "─" if self.unicode_enabled else "-"
-        left, right = ("│", "│") if self.unicode_enabled else ("|", "|")
-        top_left, top_right, bottom_left, bottom_right = (
-            ("╭", "╮", "╰", "╯")
-            if self.unicode_enabled
-            else ("+", "+", "+", "+")
-        )
-        top = f"{top_left}{horizontal * (self.width - 2)}{top_right}"
-        bottom = f"{bottom_left}{horizontal * (self.width - 2)}{bottom_right}"
-        rows = (
-            ("KESTREL", "green"),
-            ("AGENT CORE / TERMINAL INTERFACE", "cyan"),
-            ("Planner: not connected  |  Plans: dry-run only", "sage"),
-            ("Process query: read-only", "amber"),
-        )
+        framed = self.stream.isatty() and self.width >= 24
+        width = self.width - 4 if framed else self.width
+        rows = [("KESTREL / FLIGHT DECK", "cyan"), ("", "heading")]
+        for label, text, tone in (
+            ("TOOLS", "Read-only probes", "heading"),
+            ("PLANS", "Dry-run only", "amber"),
+            ("MODEL", "Not connected", "sage"),
+        ):
+            entry = f"{label:<8}{text}"
+            if len(entry) <= width:
+                rows.append((entry, tone))
+            else:
+                rows.extend(((label, "sage"), (text, tone)))
         body = [
-            f"{left} {self.paint(text[:width].ljust(width), tone)} {right}"
+            (line, tone)
             for text, tone in rows
+            for line in textwrap.wrap(text, width=width) or [""]
         ]
-        return "\n".join(
-            [self.paint(top, "green_dim"), *body, self.paint(bottom, "green_dim")]
+        if not framed:
+            return "\n".join(self.paint(line, tone) if line else "" for line, tone in body)
+
+        top_left, top_right, bottom_left, bottom_right, h, v = (
+            ("╭", "╮", "╰", "╯", "─", "│")
+            if self.unicode_enabled
+            else ("+", "+", "+", "+", "-", "|")
         )
+        rule = h * (self.width - 2)
+        side = self.paint(v, "sage")
+        lines = [self.paint(f"{top_left}{rule}{top_right}", "sage")]
+        for line, tone in body:
+            lines.append(f"{side} {self.paint(line.ljust(width), tone)} {side}")
+        lines.append(self.paint(f"{bottom_left}{rule}{bottom_right}", "sage"))
+        return "\n".join(lines)
 
     def prompt(self) -> str:
         marker = "›" if self.unicode_enabled else ">"
-        return f"{self.paint('kestrel', 'green')} {self.paint(marker, 'cyan')} "
+        return f"{self.paint('kestrel', 'cyan')} {self.paint(marker, 'amber')} "
 
     def heading(self, text: str) -> str:
         marker = "─" if self.unicode_enabled else "-"
@@ -98,9 +108,18 @@ class TerminalUI:
         return f"{self.paint(f'[{label}]', tone)} {message}"
 
     def help_text(self) -> str:
-        return (
-            "Commands: /help  /status  /system  /processes  /tasks  /runs  /knowledge <query>  /exit\n"
+        sections = (
+            "Commands: /help  /exit",
+            "Inspect:  /status  /system  /processes",
+            "Journal:  /tasks  /runs",
+            "Lookup:   /knowledge <query>",
+            "",
             "Read-only requests: show Kestrel status, show system info, show running processes, "
-            "show tasks, show runs.\n"
-            "Other planning is not connected; unsupported requests are not acted on."
+            "show tasks, show runs.",
+            "Other planning is not connected; unsupported requests are not acted on.",
+        )
+        return "\n".join(
+            line
+            for section in sections
+            for line in textwrap.wrap(section, width=self.width) or [""]
         )
