@@ -6,6 +6,7 @@ import re
 import unittest
 from unittest.mock import patch
 
+from kestrel.cli import run_interactive
 from kestrel.ui import TerminalUI
 
 
@@ -67,3 +68,55 @@ class FlightDeckTests(unittest.TestCase):
         with patch.dict(os.environ, {"NO_COLOR": "1", "FORCE_COLOR": "1"}, clear=True):
             ui = TerminalUI(TerminalStream())
         self.assertNotIn("\x1b", ui.banner())
+
+
+class FlightDeckActivityTests(unittest.TestCase):
+    def test_real_start_is_flushed_before_dispatch_and_ready_follows_result(self) -> None:
+        output = TerminalStream()
+        terminal = TerminalUI(output, color=False)
+        inputs = iter(("/status", "/exit"))
+
+        def run(argv: list[str]) -> int:
+            self.assertEqual(argv, ["status"])
+            self.assertIn("[RUNNING] Read capability and safety status", output.getvalue())
+            self.assertTrue(output.was_flushed)
+            terminal.write("Result")
+            return 0
+
+        with patch("kestrel.cli.sys.stdin", TerminalStream()), patch(
+            "kestrel.cli.main", side_effect=run
+        ), patch("kestrel.cli.monotonic", side_effect=(1, 1.05)):
+            self.assertEqual(run_interactive(lambda: next(inputs), terminal), 0)
+
+        visible = output.getvalue()
+        self.assertLess(visible.index("Result"), visible.index("[READY] Completed in 50 ms"))
+        self.assertNotIn("\x1b", visible)
+
+    def test_error_and_interrupt_are_never_reported_as_success(self) -> None:
+        for side_effect, result, expected in (
+            ([1], 0, "[ERROR] Exit 1"),
+            (KeyboardInterrupt, 130, "[STOPPED] Interrupted"),
+        ):
+            with self.subTest(expected=expected):
+                output = TerminalStream()
+                inputs = iter(("show running processes", "/exit"))
+                with patch("kestrel.cli.sys.stdin", TerminalStream()), patch(
+                    "kestrel.cli.main", side_effect=side_effect
+                ) as dispatch:
+                    actual = run_interactive(lambda: next(inputs), TerminalUI(output, color=False))
+                self.assertEqual(actual, result)
+                dispatch.assert_called_once_with(["request", "--text", "show running processes"])
+                self.assertIn(expected, output.getvalue())
+                self.assertNotIn("[READY]", output.getvalue())
+
+    def test_redirected_input_or_output_does_not_add_activity(self) -> None:
+        for input_stream, output in ((StringIO(), TerminalStream()), (TerminalStream(), StringIO())):
+            with self.subTest(input_tty=input_stream.isatty()):
+                inputs = iter(("/knowledge example", "/exit"))
+                with patch("kestrel.cli.sys.stdin", input_stream), patch(
+                    "kestrel.cli.main", return_value=0
+                ) as dispatch:
+                    self.assertEqual(run_interactive(lambda: next(inputs), TerminalUI(output)), 0)
+                dispatch.assert_called_once_with(["knowledge", "search", "--query", "example"])
+                self.assertNotIn("[RUNNING]", output.getvalue())
+                self.assertNotIn("[READY]", output.getvalue())

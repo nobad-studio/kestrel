@@ -107,6 +107,16 @@ class TerminalUI:
     def status(self, label: str, message: str, tone: str = "green") -> str:
         return f"{self.paint(f'[{label}]', tone)} {message}"
 
+    def activity(self, phase: str, detail: str) -> None:
+        """Write a durable event, never a spinner or cursor rewrite."""
+        tag = f"[{phase}]"
+        tone = {"RUNNING": "cyan", "READY": "green", "ERROR": "error", "STOPPED": "amber"}[phase]
+        body = textwrap.wrap(f"{tag} {detail}", width=self.width)
+        if body and body[0].startswith(tag):
+            body[0] = self.paint(tag, tone) + body[0][len(tag):]
+        self.write("\n".join(body))
+        self.stream.flush()
+
     def help_text(self) -> str:
         sections = (
             "Commands: /help  /exit",
