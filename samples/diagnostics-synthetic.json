@@ -1,0 +1,24 @@
+{
+  "source": "synthetic",
+  "events": [
+    {
+      "provider": "Application Hang",
+      "event_id": 1002,
+      "age_minutes": 5
+    }
+  ],
+  "services": [
+    {
+      "label": "ExampleSvc",
+      "status": "stopped",
+      "start_mode": "automatic"
+    }
+  ],
+  "disks": [
+    {
+      "label": "ExampleDisk",
+      "free_mib": 900,
+      "total_mib": 10000
+    }
+  ]
+}
